@@ -1,0 +1,4 @@
+start,tumour,stroma,inflammatory,necrosis
+distillpath,83.81,76.93,64.48,73.29
+aligned,83.66,76.36,63.82,72.40
+imagenet21k,83.16,75.93,63.32,73.74

@@ -16,19 +16,33 @@ ARM_NAME = {"baseline": "Baseline", "mentor": "PathoMentor"}
 # ---------------------------------------------------------------------------
 # loading
 # ---------------------------------------------------------------------------
-def discover(runs_dir):
-    runs = {}
+def use_ema(student, weights):
+    """paper: EMA weights for the ViT-S students, raw best-epoch weights for the CNN students."""
+    return weights == "ema" or (weights == "paper" and student.startswith("vit_s16"))
+
+
+def discover(runs_dir, weights="paper"):
+    """{student: {(arm, fov, seed): run}}"""
+    found = {}
     for rp in sorted(glob.glob(os.path.join(runs_dir, "**", "*_results.json"), recursive=True)):
         r = json.load(open(rp))
+        student = r.get("student", "deeplabv3plus")
         key = (r["arm"], int(r.get("fov", r.get("image_size"))), int(r["seed"]))
+        runs = found.setdefault(student, {})
         pp = rp.replace("_results.json", "_per_patient.csv")
+        if use_ema(student, weights):
+            if "test_ema" in r:
+                r = dict(r, test=r["test_ema"])
+                pp = rp.replace("_results.json", "_per_patient_ema.csv")
+            else:
+                print("[warn] no EMA result in", rp, "-> using the raw weights")
         hist = rp.replace("_results.json", "_history.csv")
         if key in runs:
             print("[warn] duplicate run", key, "->", rp, "(keeping the first)")
             continue
         runs[key] = dict(results=r, per_patient=_read_pp(pp) if os.path.isfile(pp) else {},
                          history=hist if os.path.isfile(hist) else None, path=rp)
-    return runs
+    return found
 
 
 def _read_pp(path):
@@ -321,15 +335,27 @@ def main(argv=None):
     p.add_argument("--runs", required=True, help="folder containing run outputs (searched recursively for *_results.json)")
     p.add_argument("--fov", type=int, nargs="*", default=None, help="FOVs to analyse (default: all found)")
     p.add_argument("--seeds", type=int, nargs="*", default=None, help="seeds to use (default: all seeds present for BOTH arms)")
+    p.add_argument("--student", nargs="*", default=None, help="students to analyse, e.g. deeplabv3plus vit_s16-distillpath")
+    p.add_argument("--weights-kind", choices=["paper", "raw", "ema"], default="paper",
+                   help="paper = EMA for ViT-S, raw for CNN students")
     p.add_argument("--out-dir", default="compare")
     p.add_argument("--no-figures", action="store_true")
     a = p.parse_args(argv)
 
-    runs = discover(a.runs)
-    if not runs:
+    found = discover(a.runs, a.weights_kind)
+    if not found:
         raise SystemExit("no *_results.json found under " + a.runs)
+    for student in (a.student or sorted(found)):
+        if student not in found:
+            raise SystemExit("no runs for student '%s' (found: %s)" % (student, ", ".join(sorted(found))))
+        out = a.out_dir if len(found) == 1 else os.path.join(a.out_dir, student)
+        print("\n" + "#" * 92 + "\n# " + student + "\n" + "#" * 92)
+        analyse(found[student], a, out)
+
+
+def analyse(runs, a, out_dir):
     fovs = sorted(set(k[1] for k in runs), reverse=True) if not a.fov else a.fov
-    os.makedirs(a.out_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     summary, seeds_by_fov = {}, {}
     for fov in fovs:
         sb = {k[2] for k in runs if k[0] == "baseline" and k[1] == fov}
@@ -346,11 +372,11 @@ def main(argv=None):
         print_fov(rep)
         summary["fov%d" % fov] = rep
         seeds_by_fov[fov] = seeds
-        write_per_patient(runs, fov, seeds, os.path.join(a.out_dir, "fov%d_per_patient_deltas.csv" % fov))
+        write_per_patient(runs, fov, seeds, os.path.join(out_dir, "fov%d_per_patient_deltas.csv" % fov))
         if not a.no_figures:
-            fig_confusion(runs, fov, seeds, os.path.join(a.out_dir, "fov%d_confusion.png" % fov))
-            fig_curves(runs, fov, seeds, os.path.join(a.out_dir, "fov%d_training_curves.png" % fov))
-            fig_box(rep, runs, fov, seeds, os.path.join(a.out_dir, "fov%d_delta_box.png" % fov))
+            fig_confusion(runs, fov, seeds, os.path.join(out_dir, "fov%d_confusion.png" % fov))
+            fig_curves(runs, fov, seeds, os.path.join(out_dir, "fov%d_training_curves.png" % fov))
+            fig_box(rep, runs, fov, seeds, os.path.join(out_dir, "fov%d_delta_box.png" % fov))
     done = sorted(seeds_by_fov, reverse=True)
     if len(done) >= 2:
         big, small = done[0], done[-1]
@@ -360,8 +386,8 @@ def main(argv=None):
             summary["cross_fov"][m] = c
             if m == "weighted":
                 print_cross(c)
-    json.dump(summary, open(os.path.join(a.out_dir, "compare_stats.json"), "w"), indent=2, default=float)
-    print("\nwrote", a.out_dir)
+    json.dump(summary, open(os.path.join(out_dir, "compare_stats.json"), "w"), indent=2, default=float)
+    print("\nwrote", out_dir)
 
 
 if __name__ == "__main__":

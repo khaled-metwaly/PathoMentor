@@ -4,8 +4,6 @@ scipy
 pillow
 matplotlib
 pyyaml
-# teacher cache only (teacher/build_teacher_cache.py):
-# torch
-# torchvision
-# timm>=1.0.3
-# huggingface_hub
+# FCN-8s BCSS recipe only:
+# opencv-python-headless
+# pretrained ViT-S / SegNeXt-S and the UNI2-h scripts: see requirements-ports.txt

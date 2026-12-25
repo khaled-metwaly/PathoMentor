@@ -1,4 +1,5 @@
 # Paper configuration: baseline arm at 448 px (0.5 MPP). Override any key on the CLI, e.g. --seed 3
+# (DeepLabV3+ student; other students: add --model or see configs/students/)
 arm: baseline
 fov: 448
 seed: 0
@@ -16,7 +17,6 @@ monitor: val_fwiou
 ce_weight: 0.6
 dice_weight: 0.4
 augment: true
-backbone_weights: imagenet
 teach_grid: 32
 alpha_peak: 0.5
 align_warmup: 0

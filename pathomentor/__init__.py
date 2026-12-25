@@ -1,4 +1,4 @@
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 CLASS_NAMES = ["background", "tumor", "stroma", "inflammatory", "necrosis"]
 CLASS_SHORT = ["bg", "tumor", "stroma", "inflam", "necro"]

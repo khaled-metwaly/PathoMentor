@@ -18,3 +18,4 @@ teacher/cache*/
 *.pt
 *.zip
 publish_to_github.bat
+push_update.bat

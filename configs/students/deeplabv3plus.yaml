@@ -1,0 +1,4 @@
+# deeplabv3plus. Choose --arm, --fov, --seed and the data paths on the command line.
+model: deeplabv3plus
+init: imagenet
+recipe: pathomentor

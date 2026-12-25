@@ -1,0 +1,13 @@
+start,fov_px,arm,raw,ema
+distillpath,448,baseline,75.83,76.34
+distillpath,448,pathomentor,76.84,77.16
+imagenet21k,448,baseline,75.44,75.28
+imagenet21k,448,pathomentor,76.02,76.34
+aligned,448,baseline,75.48,75.81
+aligned,448,pathomentor,76.68,76.74
+distillpath,256,baseline,74.34,74.82
+distillpath,256,pathomentor,75.85,76.20
+imagenet21k,256,baseline,73.96,74.09
+imagenet21k,256,pathomentor,75.27,75.84
+aligned,256,baseline,73.69,74.38
+aligned,256,pathomentor,75.13,75.54

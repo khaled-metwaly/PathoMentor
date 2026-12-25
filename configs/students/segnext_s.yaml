@@ -1,0 +1,4 @@
+# segnext_s. Choose --arm, --fov, --seed and the data paths on the command line.
+model: segnext_s
+init: imagenet
+recipe: pathomentor

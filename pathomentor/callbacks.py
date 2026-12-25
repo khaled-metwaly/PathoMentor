@@ -88,3 +88,44 @@ class LrLog(keras.callbacks.Callback):
             self.lrs.append(float(keras.ops.convert_to_numpy(self.model.optimizer.learning_rate)))
         except Exception:
             self.lrs.append(float("nan"))
+
+
+class EMAShadow(keras.callbacks.Callback):
+    """Exponential moving average of every weight of the deployed model, updated once per optimiser step.
+
+    It never touches gradients, data or random state.  Snapshots of the last `keep_last` epochs and of
+    the raw-best epoch are held in memory; the epoch is chosen afterwards on validation FWIoU only.
+    """
+
+    def __init__(self, net, seg_metrics, decay=0.999, keep_last=8, accum_steps=1):
+        super().__init__()
+        self.net, self.metrics = net, seg_metrics
+        self.decay, self.keep_last, self.accum = float(decay), int(keep_last), int(accum_steps)
+        self.snaps, self._batches = {}, 0
+
+    def on_train_begin(self, logs=None):
+        self.vars = list(self.net.weights)
+        self.t = tf.Variable(0.0, trainable=False, dtype=tf.float32)
+        self.shadow = [tf.Variable(tf.identity(tf.cast(v, tf.float32)), trainable=False) for v in self.vars]
+
+        @tf.function
+        def update():
+            self.t.assign_add(1.0)
+            d = tf.minimum(self.decay, (1.0 + self.t) / (10.0 + self.t))
+            for s, v in zip(self.shadow, self.vars):
+                s.assign(d * s + (1.0 - d) * tf.cast(v, tf.float32))
+
+        self._update = update
+
+    def on_train_batch_end(self, batch, logs=None):
+        self._batches += 1
+        if self._batches % self.accum == 0:
+            self._update()
+
+    def on_epoch_end(self, epoch, logs=None):
+        self.snaps[epoch] = [s.numpy() for s in self.shadow]
+        hist = self.metrics.hist["val_fwiou"]
+        best = int(np.argmax(hist)) if hist else epoch
+        for e in list(self.snaps):
+            if e < epoch - self.keep_last + 1 and e != best:
+                del self.snaps[e]

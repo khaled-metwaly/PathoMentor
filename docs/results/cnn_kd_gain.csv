@@ -1,0 +1,9 @@
+model,fov_px,gain_pp_fwiou,ci95_low_two_level,ci95_high_two_level
+FCN-8s,448,1.78,1.07,2.5
+FCN-8s,256,1.65,0.85,2.43
+DeepLabV3+,448,1.38,0.71,2.0
+DeepLabV3+,256,2.01,1.28,2.88
+SegNeXt-S,448,1.22,,
+SegNeXt-S,256,1.89,,
+ConvNeXt-T,448,1.66,,
+ConvNeXt-T,256,1.62,,

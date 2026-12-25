@@ -11,7 +11,7 @@ import tensorflow as tf  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from .data import make_decode_image_clean  # noqa: E402
-from .model import build_deeplabv3plus  # noqa: E402
+from .evaluate import add_model_args, load_model  # noqa: E402
 
 # bg, tumour, stroma, inflammatory, necrosis
 PALETTE = np.array([[0, 0, 0], [214, 39, 40], [31, 119, 180], [44, 160, 44], [148, 103, 189]], np.uint8)
@@ -27,6 +27,7 @@ def main(argv=None):
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--weights", required=True)
     p.add_argument("--fov", type=int, required=True, help="tile size the weights were trained at (448 / 256)")
+    add_model_args(p)
     p.add_argument("--images", required=True, help="folder of PNG tiles at 0.5 MPP (or a single file)")
     p.add_argument("--out-dir", default="predictions")
     p.add_argument("--batch-size", type=int, default=4)
@@ -36,9 +37,8 @@ def main(argv=None):
     paths = [a.images] if os.path.isfile(a.images) else sorted(glob.glob(os.path.join(a.images, "*.png")))
     if not paths:
         raise SystemExit("no PNG files found in " + a.images)
-    model = build_deeplabv3plus(image_size=a.fov, imagenet=False)
-    model.load_weights(a.weights)
-    dec = make_decode_image_clean(a.fov)
+    model, prep = load_model(a)
+    dec = prep.decode_image(a.fov) if prep else make_decode_image_clean(a.fov)
     os.makedirs(os.path.join(a.out_dir, "mask"), exist_ok=True)
     if a.overlay:
         os.makedirs(os.path.join(a.out_dir, "overlay"), exist_ok=True)

@@ -1,0 +1,4 @@
+# convnext_t. Choose --arm, --fov, --seed and the data paths on the command line.
+model: convnext_t
+init: imagenet
+recipe: pathomentor

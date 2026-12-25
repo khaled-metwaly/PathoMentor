@@ -1,0 +1,11 @@
+model,start,baseline_448,pathomentor_448,baseline_256,pathomentor_256,weights,seeds
+FCN-8s (BCSS recipe),ImageNet,72.81,,72.81,,raw,1
+FCN-8s,ImageNet,72.08,73.85,72.25,73.90,raw,5
+DeepLabV3+,ImageNet,73.14,74.52,72.21,74.23,raw,5
+SegNeXt-S,ImageNet,73.88,75.10,73.28,75.18,raw,5
+ConvNeXt-T,ImageNet,73.70,75.36,73.39,75.01,raw,5
+ViT-S/16,DistillPath,76.34,77.16,74.82,76.20,ema,5
+ViT-S/16,Aligned,75.81,76.74,74.38,75.54,ema,5
+ViT-S/16,ImageNet-21k,75.28,76.34,74.09,75.84,ema,5
+UNI2-h+LoRA at inference,UNI2-h,76.85,,76.41,,raw,5
+UNI2-h frozen at inference,UNI2-h,75.43,,75.12,,raw,5

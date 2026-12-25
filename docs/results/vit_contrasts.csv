@@ -1,0 +1,10 @@
+contrast,training,delta_448,p_448,verdict_448,delta_256,p_256,verdict_256
+aligned_minus_distillpath,none,-0.52,.59,tie,-0.45,.19,tie
+aligned_minus_imagenet21k,none,0.53,.0068,tie,0.28,.19,tie
+distillpath_minus_imagenet21k,none,1.06,1.6e-4,better,0.73,.11,tie
+aligned_minus_distillpath,pathomentor,-0.42,.20,tie,-0.66,.043,tie
+aligned_minus_imagenet21k,pathomentor,0.39,.079,tie,-0.3,.63,tie
+distillpath_minus_imagenet21k,pathomentor,0.82,2.1e-4,better,0.36,.21,tie
+kd_gain_distillpath,,0.83,1.8e-6,better,1.38,3.7e-10,better
+kd_gain_aligned,,0.93,1.2e-7,better,1.17,7.5e-10,better
+kd_gain_imagenet21k,,1.07,3.6e-9,better,1.75,1.9e-9,better

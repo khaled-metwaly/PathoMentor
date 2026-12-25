@@ -1,5 +1,4 @@
 import argparse
-import csv
 import json
 import os
 from collections import defaultdict
@@ -16,11 +15,13 @@ from .callbacks import predict_logits  # noqa: E402
 from .config import PATIENT_REGEX  # noqa: E402
 from .data import build_eval, patient_of  # noqa: E402
 from .metrics import boundary_collar, clinical_metrics, confusion  # noqa: E402
+from .report import print_summary, summarise, write_per_patient_csv  # noqa: E402,F401
 
 
-def evaluate_split(model, split_dir, image_size, batch_size=4, patient_regex=PATIENT_REGEX, boundary_ks=()):
+def evaluate_split(model, split_dir, image_size, batch_size=4, patient_regex=PATIENT_REGEX, boundary_ks=(), prep=None):
     # One pass over the split -> pooled confusion, per-patient confusions, optional boundary-tolerant confusions.
-    ds, paths = build_eval(split_dir, image_size, batch_size, with_paths=True)
+    builder = prep.build_eval if prep else build_eval
+    ds, paths = builder(split_dir, image_size, batch_size, with_paths=True)
     pooled = np.zeros((NUM_CLASSES, NUM_CLASSES), np.int64)
     per_patient = defaultdict(lambda: np.zeros((NUM_CLASSES, NUM_CLASSES), np.int64))
     bnd = {int(k): np.zeros((NUM_CLASSES, NUM_CLASSES), np.int64) for k in boundary_ks}
@@ -38,37 +39,25 @@ def evaluate_split(model, split_dir, image_size, batch_size=4, patient_regex=PAT
     return pooled, dict(per_patient), bnd
 
 
-def summarise(pooled, per_patient):
-    m = clinical_metrics(pooled)
-    acc = float(np.trace(pooled) / (pooled.sum() + 1e-6))
-    iou_all = [float(pooled[c, c] / (pooled[c, :].sum() + pooled[:, c].sum() - pooled[c, c] + 1e-6)) for c in range(NUM_CLASSES)]
-    test = dict(accuracy=acc, macro=m["macro"], weighted=m["weighted"], micro=m["micro"], clinical_miou=m["macro"],
-                per_class_iou=m["iou"], gt_clin=m["gt"], present=m["present"], iou_all5=iou_all,
-                confusion_matrix=pooled.tolist(), n_test_patients=len(per_patient))
-    pp = {p: clinical_metrics(cm) for p, cm in sorted(per_patient.items())}
-    return test, pp
+def add_model_args(p):
+    p.add_argument("--model", default=None, help="student (read from the run's config.json next to the weights)")
 
 
-def write_per_patient_csv(path, pp, arm, fov, seed):
-    def gv(v):
-        return ("%.6f" % v) if (isinstance(v, float) and np.isfinite(v)) else ""
+def load_model(a):
+    """Rebuild the student for a weights file, using config.json from the run folder when present."""
+    from .models import build_model
 
-    with open(path, "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["patient", "arm", "fov", "seed", "macro", "weighted", "micro",
-                    "iou_tumor", "iou_stroma", "iou_inflam", "iou_necro",
-                    "gt_tumor", "gt_stroma", "gt_inflam", "gt_necro", "present"])
-        for p, d in pp.items():
-            w.writerow([p, arm, fov, seed, gv(d["macro"]), gv(d["weighted"]), gv(d["micro"]),
-                        gv(d["iou"]["tumor"]), gv(d["iou"]["stroma"]), gv(d["iou"]["inflam"]), gv(d["iou"]["necro"]),
-                        d["gt"]["tumor"], d["gt"]["stroma"], d["gt"]["inflam"], d["gt"]["necro"], "|".join(d["present"])])
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(a.weights)), "config.json")
+    cfg = json.load(open(cfg_path)) if os.path.isfile(cfg_path) else {}
+    name = a.model or cfg.get("model", "deeplabv3plus")
+    model = build_model(name, a.fov, init="none")
+    model.load_weights(a.weights)
+    prep = None
+    if cfg.get("recipe") == "bcss":
+        from .bcss_recipe import BCSSRecipe
 
-
-def print_summary(label, test):
-    print("=== %s (pooled test) ===" % label)
-    print("  Acc %.2f | MACRO %.2f | FWIoU %.2f | MICRO %.2f | patients %d" % (
-        test["accuracy"] * 100, test["macro"] * 100, test["weighted"] * 100, test["micro"] * 100, test["n_test_patients"]))
-    print("  per-class IoU: " + "  ".join("%s=%.1f" % (k, v * 100) for k, v in test["per_class_iou"].items()))
+        prep = BCSSRecipe.from_run(os.path.dirname(os.path.abspath(a.weights)))
+    return model, prep
 
 
 def main(argv=None):
@@ -76,6 +65,7 @@ def main(argv=None):
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--weights", required=True, help="*.weights.h5 written by pathomentor.train")
     p.add_argument("--fov", type=int, required=True, help="tile size the weights were trained at (448 / 256)")
+    add_model_args(p)
     p.add_argument("--test-dir", required=True, help="<dir>/image + <dir>/mask")
     p.add_argument("--out-dir", default="eval")
     p.add_argument("--label", default=None)
@@ -85,12 +75,9 @@ def main(argv=None):
                    help="also report boundary-tolerant IoU ignoring a k-px collar around GT borders, e.g. 0 4 8 16")
     a = p.parse_args(argv)
 
-    from .model import build_deeplabv3plus
-
-    model = build_deeplabv3plus(image_size=a.fov, imagenet=False)
-    model.load_weights(a.weights)
+    model, prep = load_model(a)
     label = a.label or os.path.basename(a.weights).replace(".weights.h5", "")
-    pooled, per_patient, bnd = evaluate_split(model, a.test_dir, a.fov, a.batch_size, a.patient_regex, a.boundary_k)
+    pooled, per_patient, bnd = evaluate_split(model, a.test_dir, a.fov, a.batch_size, a.patient_regex, a.boundary_k, prep=prep)
     test, pp = summarise(pooled, per_patient)
     print_summary(label, test)
     os.makedirs(a.out_dir, exist_ok=True)

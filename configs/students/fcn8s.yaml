@@ -1,0 +1,4 @@
+# fcn8s. Choose --arm, --fov, --seed and the data paths on the command line.
+model: fcn8s
+init: imagenet
+recipe: pathomentor

@@ -1,0 +1,4 @@
+# vit_s16_imagenet21k. Choose --arm, --fov, --seed and the data paths on the command line.
+model: vit_s16
+init: imagenet21k
+recipe: pathomentor

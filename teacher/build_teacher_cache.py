@@ -10,14 +10,17 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 
 import numpy as np
 from PIL import Image
 
-TILE, WIN, NWIN, TOK = 448, 224, 2, 16
-GRID = NWIN * TOK
-UNI2_DIM, NUM_CLASSES, IGNORE = 1536, 5, 0
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from pathomentor.uni2h import (GRID, NWIN, TILE, TOK, UNI2_DIM, WIN, load_uni2h, make_dense_tokens,  # noqa: E402
+                               resolve_hf_token)
+
+NUM_CLASSES, IGNORE = 5, 0
 
 
 def tss_code(f):
@@ -25,47 +28,12 @@ def tss_code(f):
     return m.group(1).upper() if m else "NA"
 
 
-def resolve_hf_token(cli_token=None):
-    # order: --hf-token, then the HF_TOKEN environment variable, then the Kaggle secret "HF_TOKEN".
-    # Never hardcode a token in this file or in a notebook that is shared or pushed.
-    if cli_token:
-        return cli_token
-    if os.environ.get("HF_TOKEN"):
-        return os.environ["HF_TOKEN"]
-    try:
-        from kaggle_secrets import UserSecretsClient
-
-        return UserSecretsClient().get_secret("HF_TOKEN")
-    except Exception:
-        return None
-
-
-def load_uni2h(device, hf_token=None):
-    import timm
-    import torch
-    from timm.data import resolve_data_config
-    from timm.data.transforms_factory import create_transform
-
-    if not hf_token:
-        raise SystemExit("No Hugging Face token: pass --hf-token, set HF_TOKEN, or add a Kaggle secret named HF_TOKEN "
-                         "(access to MahmoodLab/UNI2-h must be granted on huggingface.co)")
-    from huggingface_hub import login
-
-    login(token=hf_token)
-    kw = dict(img_size=224, patch_size=14, depth=24, num_heads=24, init_values=1e-5, embed_dim=UNI2_DIM,
-              mlp_ratio=2.66667 * 2, num_classes=0, no_embed_class=True, mlp_layer=timm.layers.SwiGLUPacked,
-              act_layer=torch.nn.SiLU, reg_tokens=8, dynamic_img_size=True)
-    model = timm.create_model("hf_hub:MahmoodLab/UNI2-h", pretrained=True, **kw).to(device).eval()
-    prep = create_transform(**resolve_data_config(model.pretrained_cfg, model=model))
-    return model, prep, getattr(model, "num_prefix_tokens", 0)
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description="Build the cached UNI2-h soft class-map teacher.",
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--train-dir", required=True, help="<dir>/image + <dir>/mask (the TRAIN split from make_patches.py)")
     p.add_argument("--out-dir", required=True)
-    p.add_argument("--hf-token", default=None, help="Hugging Face token (default: env HF_TOKEN, then Kaggle secret HF_TOKEN)")
+    p.add_argument("--hf-token", default=None, help="Hugging Face token (default: env HF_TOKEN)")
     p.add_argument("--device", default=None, help="cuda / cpu (auto)")
     p.add_argument("--probe-tiles", type=int, default=1500)
     p.add_argument("--probe-tokens-per-tile", type=int, default=48)
@@ -97,21 +65,7 @@ def main(argv=None):
     print("train tiles", len(imgs), "| device", dev)
     um, prep, npref = load_uni2h(dev, resolve_hf_token(a.hf_token))
 
-    @torch.inference_mode()
-    def dense_tokens(path):
-        im = Image.open(path).convert("RGB")
-        if im.size != (TILE, TILE):
-            im = im.resize((TILE, TILE))      # 256 tiles are upscaled to the 448-equivalent view
-        wins = [prep(im.crop((wx * WIN, wy * WIN, (wx + 1) * WIN, (wy + 1) * WIN))) for wy in range(NWIN) for wx in range(NWIN)]
-        f = um.forward_features(torch.stack(wins).to(dev))[:, npref:, :]
-        f = f.reshape(NWIN * NWIN, TOK, TOK, UNI2_DIM).float().cpu().numpy()
-        grid = np.zeros((GRID, GRID, UNI2_DIM), np.float32)
-        i = 0
-        for wy in range(NWIN):
-            for wx in range(NWIN):
-                grid[wy * TOK:(wy + 1) * TOK, wx * TOK:(wx + 1) * TOK] = f[i]
-                i += 1
-        return grid
+    dense_tokens = make_dense_tokens(um, prep, npref, dev)
 
     def mask_grid(path):
         return np.array(Image.open(path).resize((GRID, GRID), Image.NEAREST), np.int64)

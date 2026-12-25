@@ -1,0 +1,7 @@
+# optional: only to download/convert pretrained encoders (ViT-S, SegNeXt-S)
+# and for the UNI2-h scripts (teacher cache, alignment targets, references)
+torch
+torchvision
+timm>=1.0.3
+safetensors
+huggingface_hub

@@ -1,0 +1,7 @@
+model,params_m,gflops,latency_ms_per_tile
+ViT-S/16,28.26,81.3,47.8
+SegNeXt-S,18.26,48.5,40.3
+ConvNeXt-T,33.38,63.4,46.2
+DeepLabV3+,11.85,62.4,40.5
+FCN-8s,134.29,169.8,138.8
+UNI2-h (inference),681.4,1483.8,463.9

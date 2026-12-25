@@ -1,329 +1,259 @@
 # PathoMentor
 
-**Inference-free distillation of a pathology foundation model for breast cancer tissue segmentation**
+**Distilling a pathology foundation model into compact breast cancer segmentation students**
 
-PathoMentor trains a lightweight DeepLabV3+ (ResNet-50) segmentation network under the supervision of a frozen
-pathology foundation model (UNI2-h). The foundation model is run **once, offline**, to produce dense soft
-class-maps; during training the student is asked to match them, and after training the teacher is discarded.
-The deployed model is a plain DeepLabV3+: **zero foundation-model parameters and zero extra FLOPs at inference.**
+Khaled Metwaly, Eman M. Abd El-Aziz, Aliaa A. A. Youssif.
+Arab Academy for Science, Technology & Maritime Transport. *Manuscript in preparation.*
 
-This repository contains the complete, parameterised code used for the paper's experiments: tiling BCSS,
-building the UNI2-h teacher cache, training the Baseline and PathoMentor arms at any field of view, evaluating,
-segmenting new tiles, and reproducing the paired multi-seed statistics.
+PathoMentor uses a frozen pathology foundation model (UNI2-h) to teach a much smaller segmentation network.
+The foundation model runs **once, offline, on training tiles only**. During training the student is asked to match
+its dense soft class-maps; after training only the student is deployed.
 
-> **Paper:** *PathoMentor: Inference-Free Distillation of a Pathology Foundation Model for Breast Cancer Tissue
-> Segmentation.* Khaled Metwaly, Eman M. Abd El-Aziz, Aliaa A. A. Youssif. Arab Academy for Science, Technology
-> & Maritime Transport. Citation details will be added on publication (see [Citation](#citation)).
+![PathoMentor framework: teacher features, encoder alignment, student segmentation](docs/figures/framework.png)
 
----
+## Highlights
 
-## Contents
+BCSS tissue segmentation (tumour, stroma, inflammatory infiltrate, necrosis) on the site-disjoint test set of
+44 patients, five seeds per model, at 448 and 256 px (0.5 µm/px).
 
-- [Overview](#overview)
-- [Results](#results)
-- [Installation](#installation)
-- [Data preparation](#data-preparation)
-- [Building the teacher cache](#building-the-teacher-cache)
-- [Training](#training)
-- [Evaluation, inference and statistics](#evaluation-inference-and-statistics)
-- [Configuration reference](#configuration-reference)
-- [Reproducing the paper](#reproducing-the-paper)
-- [Repository layout](#repository-layout)
-- [Citation](#citation)
-- [Licence](#licence)
-
----
-
-## Overview
-
-![PathoMentor framework](docs/figures/architecture.png)
-
-Semantic segmentation of tissue compartments in H&E breast cancer histopathology underpins quantitative
-analysis of the tumour microenvironment, yet efficient encoder–decoder networks struggle with ambiguous
-compartments such as stroma, inflammatory infiltrate and necrosis. Pathology foundation models encode
-transferable morphology but are expensive to deploy as dense-prediction backbones. PathoMentor keeps the cheap
-network at inference and uses the foundation model only as a *training-time mentor*.
-
-**How it works**
-
-1. **Dense native-resolution teacher (offline, once).** Every training tile is viewed by UNI2-h at the
-   448-px-equivalent scale as a 2×2 grid of *native* 224-px windows (no down-scaling), giving a 32×32 grid of
-   1536-d tokens. A small probe trained on these tokens turns them into a **32×32×5 soft class-map** (background,
-   tumour, stroma, inflammatory, necrosis). For 256-px tiles the tile is up-sampled to 448 first, so the teacher
-   always carries the wider context. The maps are cached to disk.
-2. **Student.** DeepLabV3+ with an ImageNet-initialised ResNet-50, fine-tuned end to end (output stride 16,
-   ASPP rates 6/12/18, stride-4 low-level skip).
-3. **Distillation.** The student's logits are average-pooled to 32×32 and matched to the teacher map with a
-   soft cross-entropy on clinical cells:
-   `L = L_seg + α · L_KD`, with `L_seg = 0.6 · weighted-CE + 0.4 · Dice` (background ignored) and α warmed up
-   linearly from 0 to 0.5 over the first two epochs, then held.
-4. **Deployment.** Only the DeepLabV3+ weights are saved and used; the teacher is never loaded at inference.
-5. **Fair checkpoint selection.** Early stopping, LR scheduling and best-weight restoration all monitor the
-   pixel-weighted validation FWIoU. An equal-weight (macro) monitor hides much of the gain on this heavily
-   imbalanced benchmark.
-
-Augmentation is photometric (H&E stain jitter, brightness/contrast, hue/saturation) plus horizontal flip and
-90° rotation; geometric transforms are applied identically to the teacher map so it stays aligned.
+- PathoMentor raised the score of **every distilled student** (FCN-8s, DeepLabV3+, SegNeXt-S, ConvNeXt-T and three
+  ViT-S/16 starts) at both tile sizes, by 0.83 to 2.01 points of per-patient FWIoU.
+- The best student, ViT-S/16 from DistillPath with PathoMentor (28.26 M parameters), reaches **77.16** at 448 px.
+- At 448 px the raw ViT-S students are close to a LoRA-tuned UNI2-h used at inference (688 M parameters):
+  76.84 (DistillPath start) and 76.68 (aligned start) against 76.85. At 256 px UNI2-h stays 0.6 to 1.3 points ahead.
+- Our aligned start (ImageNet-21k ViT-S aligned to UNI2-h on BCSS training tiles) is within 1 point of
+  DistillPath at 448 px (non-inferiority at that margin; not shown at 256 px).
 
 ## Results
 
-BCSS, **official site-disjoint split** (test institutions OL, LL, E2, EW, GM, S3), 0.5 µm/px, **five
-deterministic seeds per arm**, per-patient analysis (n = 44 test patients; seed-averaged, then paired).
-FWIoU = frequency-weighted IoU over the four clinical classes; Macro = mean clinical IoU (ClinMIoU); Micro =
-pooled-pixel IoU. Δ and CI in percentage points.
+Per-patient FWIoU (%). **Bold** marks the best student in each column.
 
-| FOV | Metric | Baseline | PathoMentor | Δ | 95% CI | Wilcoxon p | Patients improved |
-|---|---|---|---|---|---|---|---|
-| 448 px (≈224 µm) | FWIoU | 73.14 | **74.52** | +1.38 | [+1.03, +1.82] | 2.9×10⁻¹¹ | 41/44 |
-| | Micro | 71.94 | 73.36 | +1.42 | [+1.04, +1.85] | 2.0×10⁻¹⁰ | |
-| | Macro | 67.68 | 69.16 | +1.48 | [+1.07, +1.92] | 2.5×10⁻⁸ | 39/44 |
-| 256 px (≈128 µm) | FWIoU | 72.21 | **74.23** | +2.01 | [+1.64, +2.42] | 3.4×10⁻¹³ | 43/44 |
-| | Micro | 70.95 | 73.17 | +2.22 | [+1.83, +2.65] | 3.4×10⁻¹³ | 43/44 |
-| | Macro | 66.61 | 69.02 | +2.41 | [+2.04, +2.80] | 1.1×10⁻¹³ | 44/44 |
+| Student | Start | 448 baseline | 448 + PathoMentor | 256 baseline | 256 + PathoMentor |
+|---|---|---|---|---|---|
+| FCN-8s, BCSS authors' recipe ¹ | ImageNet | 72.81 | n.a. | 72.81 | n.a. |
+| FCN-8s, our recipe | ImageNet | 72.08 | 73.85 | 72.25 | 73.90 |
+| DeepLabV3+ (ResNet-50) | ImageNet | 73.14 | 74.52 | 72.21 | 74.23 |
+| SegNeXt-S | ImageNet | 73.88 | 75.10 | 73.28 | 75.18 |
+| ConvNeXt-T | ImageNet | 73.70 | 75.36 | 73.39 | 75.01 |
+| ViT-S/16 | DistillPath | 76.34 | **77.16** | 74.82 | **76.20** |
+| ViT-S/16 | Aligned (ours) | 75.81 | 76.74 | 74.38 | 75.54 |
+| ViT-S/16 | ImageNet-21k | 75.28 | 76.34 | 74.09 | 75.84 |
 
-**Per-class IoU gain** (present-patient subsets, Holm-corrected; **bold** = Holm-significant with CI excluding 0):
+| Reference (foundation model runs at inference) | 448 | 256 |
+|---|---|---|
+| UNI2-h + LoRA | 76.85 | 76.41 |
+| UNI2-h frozen | 75.43 | 75.12 |
 
-| Class | N | Δ at 448 px [95% CI] | Δ at 256 px [95% CI] |
+> **Read before comparing rows.** CNN students and UNI2-h references use **raw** best-checkpoint weights.
+> ViT-S rows use the **exponential moving average (EMA)** of the weights. The UNI2-h training produced no EMA
+> model, so compare it with the raw ViT-S numbers
+> ([`vit_raw_vs_ema_fwiou.csv`](docs/results/vit_raw_vs_ema_fwiou.csv)).
+>
+> ¹ A single run of the published configuration; all other rows are five-seed means.
+
+![Per-patient FWIoU of all models at 448 px](docs/figures/ladder.png)
+
+### Distillation gain
+
+![Gain from PathoMentor for ViT-S starts and CNN students](docs/figures/kd_gain.png)
+
+For DeepLabV3+ the gain is +1.38 points at 448 px (95% CI 0.71 to 2.00, resampling patients and seeds) and +2.01
+at 256 px (1.28 to 2.88). The error bars in the figure resample patients only and are narrower. No start or tile
+size gains detectably more than another under our decision rule (|Δ| ≥ 0.7 point and p < .01).
+
+### Starting weights of the ViT-S/16 student
+
+![Alignment curves and linear probe of frozen encoder features](docs/figures/alignment.png)
+
+With PathoMentor, DistillPath is better than ImageNet-21k at 448 px (+0.82, p = 2.1×10⁻⁴). The other
+contrasts between starts are ties under the rule above, including aligned against ImageNet-21k.
+Full table: [`vit_contrasts.csv`](docs/results/vit_contrasts.csv).
+
+### Where the errors are
+
+![Main class confusions at both tile sizes](docs/figures/errors.png)
+
+The same confusions dominate every model. PathoMentor reduces several of them for DeepLabV3+ (tumour to stroma
+by 11% and 15%, necrosis to stroma by 31% and 33% at 448 and 256 px). Inflammatory infiltrate absorbed into
+stroma remains the largest error.
+
+![Qualitative examples](docs/figures/qualitative.png)
+
+Rows 1 and 3 were chosen as the tiles where the aligned start gains most over ImageNet-21k; rows 2 and 4 are
+median tiles.
+
+### Tile size
+
+![256 against 448 px for CNN and ViT-S students](docs/figures/fov.png)
+
+For DeepLabV3+, the baseline loses 0.93 points at 256 px; with PathoMentor the 256-px model is within 1 point of
+the 448-px one. ViT-S students remain better at 448 px.
+
+### Cost at 448 px
+
+| Model | Parameters (M) | GFLOPs | Latency (ms/tile) |
 |---|---|---|---|
-| Tumour | 44 | **+1.59** [+1.19, +2.02] | **+2.29** [+1.80, +2.85] |
-| Stroma | 44 | **+1.37** [+0.90, +1.91] | **+1.86** [+1.40, +2.35] |
-| Inflammatory | 37 | **+1.19** [+0.66, +1.75] | **+1.59** [+1.08, +2.10] |
-| Necrosis | 22 | +1.80 [−0.21, +3.75] | **+5.17** [+3.51, +7.00] |
+| DeepLabV3+ | 11.85 | 62.4 | 40.5 |
+| SegNeXt-S | 18.26 | 48.5 | 40.3 |
+| ViT-S/16 | 28.26 | 81.3 | 47.8 |
+| ConvNeXt-T | 33.38 | 63.4 | 46.2 |
+| FCN-8s | 134.29 | 169.8 | 138.8 |
+| UNI2-h at inference | 681.4 | 1483.8 | 463.9 |
 
-**Field of view vs. distillation** (same 44 patients, FWIoU):
+All tables as CSV: [`docs/results/`](docs/results).
 
-| Comparison | Δ (pp) | 95% CI | p |
-|---|---|---|---|
-| Baseline 448 − Baseline 256 (cost of the smaller FOV) | +0.93 | [+0.22, +1.58] | 0.005 |
-| PathoMentor gain at 256 − gain at 448 | +0.63 | [+0.17, +1.11] | 0.005 |
-| PathoMentor 256 − Baseline 448 | +1.08 | [+0.43, +1.85] | 0.002 |
-| PathoMentor 256 − PathoMentor 448 | −0.30 | [−0.84, +0.28] | 0.13 (n.s.; equivalent within ±1 pp, TOST p = 0.010) |
+## How it works
 
-The gain is positive on every seed at both FOVs (448 px: +1.38/+1.23/+0.80/+1.37/+2.12; 256 px:
-+2.00/+3.28/+1.52/+1.35/+1.91), significant at the seed level (paired t, p = 0.003 and 0.004), and positive and
-Wilcoxon-significant under all 31 seed subsets at each FOV. At 256 px the mentored arm is also the most
-stable configuration (seed SD 0.34 pp vs 0.81 pp for its baseline). PathoMentor removes 6.0% (448 px) and 8.3%
-(256 px) of all misclassified test pixels.
+1. **Teacher features (once, offline, training tiles).** UNI2-h sees each tile as a 2×2 grid of 224-px windows
+   (256-px tiles are up-sampled to 448 first). A small probe turns the 32×32 tokens into a 32×32×5 soft class-map.
+2. **Encoder alignment (optional, ViT-S only).** An ImageNet-21k ViT-S/16 is trained to reproduce the PCA-256
+   UNI2-h tokens of the training tiles.
+3. **Student training.** `L = L_seg + α · L_KD`, with `L_seg = 0.6 · weighted CE + 0.4 · Dice` (label 0 ignored)
+   and α rising from 0 to 0.5 over two epochs. The checkpoint is selected on validation FWIoU.
+4. **Deployment.** Only the student is loaded.
 
-| Validation FWIoU over training | Seed and patient robustness |
+## What is in this repository
+
+| Available | Not yet released |
 |---|---|
-| ![training curves](docs/figures/training_curves.png) | ![robustness](docs/figures/robustness_overview.png) |
+| Code (MIT) for all students, teacher cache, alignment, UNI2-h references, statistics | Trained weights (planned, under a non-commercial licence) |
+| Site-disjoint split: [`splits/bcss_site_disjoint.csv`](splits/bcss_site_disjoint.csv) | Cached teacher maps (sharing terms to be confirmed with the UNI2-h authors) |
+| Per-epoch training histories: [`docs/histories/`](docs/histories) | |
+| Result tables: [`docs/results/`](docs/results) | |
 
-![confusion matrices](docs/figures/confusion_matrices.png)
+### How the numbers were produced
 
-All tables are also available as CSV in [`docs/results/`](docs/results).
+The numbers above come from the **original experiment notebooks** of the paper (Kaggle GPUs). This package is a
+cleaned, parameterised re-implementation of them. It has **not** been used to retrain the reported models, and it
+is not bit-identical (for example it accumulates gradients as 8 × 4 tiles), so expect small differences.
+
+What was checked: parameter counts of the students match the paper; the ConvNeXt-T, SegNeXt-S, ViT-S and FCN-8s
+builders give the same outputs as the notebook builders; every student trains, evaluates and predicts on synthetic
+data. **Not yet run from this package:** downloading the real pretrained weights, the alignment `targets` step,
+`references/uni2h_reference.py`, and building a teacher cache with real UNI2-h weights.
 
 ## Installation
 
-Python ≥ 3.9. Training uses TensorFlow/Keras (≥ 2.16 / Keras 3, GPU strongly recommended); the teacher-cache
-step uses PyTorch + timm.
+Python ≥ 3.9, TensorFlow ≥ 2.16 (Keras 3); a GPU is strongly recommended.
 
 ```bash
 git clone https://github.com/khaled-metwaly/PathoMentor.git
 cd PathoMentor
-pip install -e .                 # training / evaluation / statistics (TensorFlow)
-pip install -e ".[teacher]"      # + PyTorch, timm, huggingface_hub for building the UNI2-h teacher
+pip install -e .                          # training, evaluation, statistics
+pip install -r requirements-ports.txt     # PyTorch, timm etc.: pretrained ViT-S / SegNeXt-S and UNI2-h scripts
+pip install opencv-python-headless        # only for the FCN-8s BCSS recipe
 ```
 
-The teacher uses the gated model [`MahmoodLab/UNI2-h`](https://huggingface.co/MahmoodLab/UNI2-h): request
-access on Hugging Face and provide a token through `--hf-token`, the `HF_TOKEN` environment variable, or (on Kaggle)
-a secret named `HF_TOKEN`. Never paste the token into code or notebooks.
-Building the teacher is only needed for the `mentor` arm.
+[`MahmoodLab/UNI2-h`](https://huggingface.co/MahmoodLab/UNI2-h) is gated: request access on Hugging Face and pass
+your token with `--hf-token` or the `HF_TOKEN` environment variable. Do not save it in code or notebooks.
 
-## Data preparation
+## Data
 
-1. **Get BCSS.** Download the Breast Cancer Semantic Segmentation dataset following the official instructions at
-   [PathologyDataScience/BCSS](https://github.com/PathologyDataScience/BCSS), at **0.5 µm/px** (the paper used
-   ROIs re-exported at 0.5 MPP from the Digital Slide Archive). Arrange it as
-
-   ```
-   bcss_05mpp/
-     images/TCGA-XX-XXXX-...png     # RGB ROI
-     masks/TCGA-XX-XXXX-...png      # same file name, BCSS label codes
-   ```
-
-2. **Tile it** on the official site-disjoint split (labels 1–4 kept, everything else → 0 = ignore; tiles with
-   < 10% clinical pixels or < 40% tissue are dropped; train tiles overlap by 50%, val/test tiles do not):
-
-   ```bash
-   python teacher/make_patches.py --src bcss_05mpp --out data/bcss_448 --patch-size 448
-   python teacher/make_patches.py --src bcss_05mpp --out data/bcss_256 --patch-size 256
-   ```
-
-   Output: `data/bcss_448/{train,val,test}/{image,mask}/*.png`, plus `class_weights.json`, `fov_split.csv`
-   and `patch_manifest.csv`. Any dataset in the same `image/` + `mask/` layout (masks with 0 = ignore,
-   1 = tumour, 2 = stroma, 3 = inflammatory, 4 = necrosis) can be used directly.
-
-## Building the teacher cache
+1. Get [BCSS](https://github.com/PathologyDataScience/BCSS) with ROIs at 0.5 µm/px, arranged as
+   `bcss_05mpp/images/*.png` and `bcss_05mpp/masks/*.png` (same names, BCSS label codes).
+2. Tile it:
 
 ```bash
-export HF_TOKEN=hf_...
-python teacher/build_teacher_cache.py --train-dir data/bcss_448/train --out-dir teacher/cache_448
-python teacher/build_teacher_cache.py --train-dir data/bcss_256/train --out-dir teacher/cache_256
+python teacher/make_patches.py --src bcss_05mpp --out data/bcss_448 --patch-size 448
+python teacher/make_patches.py --src bcss_05mpp --out data/bcss_256 --patch-size 256
 ```
 
-This writes `uni2h_native_softmaps_32x32x5.npy` (one 32×32×5 soft map per train tile, float16) and
-`uni2h_native_index.json` (tile names, row order). It is resumable: if `--max-hours` is reached, run the same
-command again. Only **train** tiles need teacher maps.
+Test institutions are OL, LL, E2, EW, GM and S3 (44 patients); validation is A2 (18 patients).
+Labels 1 to 4 are kept and everything else becomes 0 (ignored).
+
+## Teacher cache
+
+Needed for `--arm mentor`, one per tile size.
+
+```bash
+python teacher/build_teacher_cache.py --train-dir data/bcss_448/train --out-dir teacher/cache_448
+```
 
 ## Training
 
-One command = one run (one arm × one FOV × one seed). The arm, FOV, seed and the train/validation/test
-folders are all command-line parameters.
+One command is one run. The model is a parameter:
+
+| `--model` | `--init` | Notes |
+|---|---|---|
+| `deeplabv3plus` (default) | `imagenet` | ResNet-50 |
+| `fcn8s` | `imagenet` | VGG-16; `--recipe bcss --arm baseline` gives the published BCSS recipe |
+| `segnext_s` | `imagenet` | MSCAN-S |
+| `convnext_t` | `imagenet` | |
+| `vit_s16` | `imagenet21k` (default), `distillpath`, `aligned` | `aligned` needs `--init-weights` |
+
+`--init none` gives a random start (tests only).
 
 ```bash
-# Baseline, 448 px, seed 0
-python -m pathomentor.train --arm baseline --fov 448 --seed 0 \
-    --train-dir data/bcss_448/train --val-dir data/bcss_448/val --test-dir data/bcss_448/test \
-    --out-dir runs
+python -m pathomentor.train --model vit_s16 --init distillpath --arm mentor --fov 448 --seed 0 \
+    --data-root data/bcss_448 --teacher-cache teacher/cache_448/uni2h_native_softmaps_32x32x5.npy --out-dir runs
 
-# PathoMentor, 256 px, seed 3  (--data-root is a shortcut for the three folders)
-python -m pathomentor.train --arm mentor --fov 256 --seed 3 --data-root data/bcss_256 \
-    --teacher-cache teacher/cache_256/uni2h_native_softmaps_32x32x5.npy --out-dir runs
-
-# or from a YAML file (CLI flags override it)
-python -m pathomentor.train --config configs/fov256_mentor.yaml --seed 0
+# presets for each row of the results table; command-line flags override them
+python -m pathomentor.train --config configs/students/convnext_t.yaml --arm baseline --fov 256 --seed 1 --data-root data/bcss_256
 ```
 
-Each run writes to `runs/<arm>_fov<fov>_seed<seed>/`:
-
-| File | Content |
-|---|---|
-| `*.weights.h5` | deployed DeepLabV3+ weights (no teacher) |
-| `*_results.json` | config summary, best epoch, convergence flag, pooled test macro/FWIoU/micro, per-class IoU, confusion matrix |
-| `*_per_patient.csv` | per-patient macro/FWIoU/micro and per-class IoU (input to the statistics) |
-| `*_history.csv` / `.png` | per-epoch validation FWIoU, macro, Dice, train loss and learning rate |
-| `config.json` | the exact configuration used |
-
-To run the full design (2 arms × 5 seeds at one FOV): `scripts/run_all_seeds.sh 448 data/bcss_448 teacher/cache_448/uni2h_native_softmaps_32x32x5.npy`
-(Windows: `scripts\run_all_seeds.bat`). Each run is a separate process, as in the paper.
-
-## Evaluation, inference and statistics
+All five seeds, both arms (then the statistics):
 
 ```bash
-# re-score saved weights (optionally boundary-tolerant: ignore a k-px collar around GT borders)
-python -m pathomentor.evaluate --weights runs/mentor_fov448_seed0/mentor_fov448_seed0.weights.h5 \
-    --fov 448 --test-dir data/bcss_448/test --boundary-k 0 4 8 16
-
-# segment new 0.5-MPP tiles (label PNGs + optional 40% colour overlays); the teacher is not needed
-python -m pathomentor.predict --weights runs/mentor_fov448_seed0/mentor_fov448_seed0.weights.h5 \
-    --fov 448 --images my_tiles/ --out-dir predictions --overlay
-
-# paired multi-seed statistics for every FOV found, plus the cross-FOV tests when two FOVs are present
-python -m pathomentor.compare --runs runs --out-dir compare
+STUDENT=segnext_s scripts/run_all_seeds.sh 448 data/bcss_448 teacher/cache_448/uni2h_native_softmaps_32x32x5.npy
 ```
 
-`compare` pairs the arms per patient after averaging over seeds and reports, for macro, FWIoU and micro:
-mean/median/20%-trimmed Δ, Wilcoxon, sign and paired-t tests, bootstrap 95% CIs, Cohen's d_z and the
-number of improved patients; per-class Δ with Holm correction; seed-level paired t; best epochs per arm;
-and, when two FOVs are available, the four same-patient FOV-vs-distillation comparisons. A claim is flagged
-`robust` only if the Wilcoxon (or Holm) p < 0.05 **and** the bootstrap CI excludes 0. Seeds that are not
-available for both arms are excluded so the design stays balanced. Figures (confusion matrices, training
-curves, per-patient Δ box plots) and `compare_stats.json` are written to `--out-dir`.
+### Aligned ViT-S start
 
-## Configuration reference
-
-All defaults are the values used in the paper. Run `python -m pathomentor.train --help` for the full list.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--arm` | `baseline` | `baseline` or `mentor` (PathoMentor) |
-| `--fov` | `448` | tile size in px at 0.5 MPP (multiple of 32; paper: 448 and 256) |
-| `--seed` | `0` | run seed (paper: 0–4); fixes initialisation, shuffling and augmentation |
-| `--train-dir`, `--val-dir`, `--test-dir` | – | folders with `image/` and `mask/` (or `--data-root`) |
-| `--teacher-cache`, `--teacher-index` | – | teacher soft maps + index (mentor arm) |
-| `--class-weights` | auto | `class_weights.json`; defaults to the one next to the train folder |
-| `--eff-batch` / `--phys-batch` | 32 / 4 | effective batch via gradient accumulation (8 steps of 4 tiles) |
-| `--epochs` | 25 | maximum epochs |
-| `--lr` | 1e-4 | Adam learning rate (no weight decay) |
-| `--patience` | 8 | early-stopping patience on the monitor |
-| `--rlr-patience` / `--rlr-factor` / `--min-lr` | 4 / 0.7 / 1e-7 | ReduceLROnPlateau |
-| `--monitor` | `val_fwiou` | checkpoint-selection metric (`val_clinical_miou` = macro, for the ablation) |
-| `--ce-weight` / `--dice-weight` | 0.6 / 0.4 | segmentation-loss mix |
-| `--alpha-peak` / `--align-ramp` / `--align-warmup` | 0.5 / 2 / 0 | distillation weight schedule |
-| `--teach-grid` / `--kd-temp` | 32 / 1.0 | teacher grid and KD temperature |
-| `--augment` | `true` | photometric + flip/rot90 augmentation |
-| `--backbone-weights` | `imagenet` | `none` for a random-initialised backbone |
-| `--max-hours` | 11 | time guard; training stops (best weights kept) when reached |
-| `--deterministic` | `true` | TF op determinism + seeded `tf.data` |
-
-Ready-made YAML files for the four paper configurations are in [`configs/`](configs).
-
-## Reproducing the paper
-
-| Step | Command | Paper setting |
-|---|---|---|
-| Tiles | `teacher/make_patches.py --patch-size {448,256}` | official site-disjoint split, val institutions drawn with `--split-seed 0` |
-| Teacher | `teacher/build_teacher_cache.py` | 1,500 probe tiles, 48 tokens/tile, 40 probe epochs |
-| Training | `pathomentor.train` × {baseline, mentor} × seeds 0–4 × {448, 256} | 20 runs, one GPU each |
-| Statistics | `pathomentor.compare --runs runs` | per-patient n = 44, five seeds |
-
-Notes:
-
-- With op-determinism enabled, a given seed reproduces itself on the same hardware/software stack, and the
-  Baseline and PathoMentor arms share the identical initialisation and data order at that seed, so the only
-  difference between paired runs is the distillation term.
-- The paper's runs were trained on Kaggle GPUs (TensorFlow 2 / Keras 3). Absolute numbers can shift slightly on
-  other hardware; the paired, multi-seed comparison is what the paper reports.
-- A run whose best epoch lands in the last two epochs is flagged `converged_ok: false`; none of the 20 paper
-  runs was.
-- Running on Kaggle: see [`docs/kaggle.md`](docs/kaggle.md).
-- The evaluation unit is the patient (TCGA barcode extracted from the tile name with `--patient-regex`).
-
-**Smoke test** (synthetic data, CPU, a few minutes, no downloads): `python tests/smoke_test.py`. It runs the
-whole pipeline (tiling → dummy teacher cache → both arms × 2 seeds × both FOVs → compare → evaluate →
-predict). The dummy teacher has the real file format but random content.
-
-## Repository layout
-
+```bash
+python -m pathomentor.align targets --data-root data/bcss_448 --out-dir teacher/align_448
+python -m pathomentor.align train   --data-root data/bcss_448 --targets teacher/align_448 --fov 448
+python -m pathomentor.train --config configs/students/vit_s16_aligned.yaml --arm mentor --fov 448 --seed 0 \
+    --init-weights teacher/aligned/own_aligned_vits16_448.weights.h5 --data-root data/bcss_448 \
+    --teacher-cache teacher/cache_448/uni2h_native_softmaps_32x32x5.npy
 ```
-PathoMentor/
-├── pathomentor/            # the Python package
-│   ├── config.py           #   all options + CLI/YAML parsing
-│   ├── data.py             #   tf.data pipelines, augmentation, teacher-cache reader
-│   ├── model.py            #   DeepLabV3+ (ResNet-50) and the distillation wrapper
-│   ├── losses.py           #   weighted CE + Dice
-│   ├── metrics.py          #   macro / FWIoU / micro from one confusion matrix; boundary collar
-│   ├── callbacks.py        #   validation metrics, alpha schedule, time guard, LR log
-│   ├── train.py            #   python -m pathomentor.train
-│   ├── evaluate.py         #   python -m pathomentor.evaluate
-│   ├── predict.py          #   python -m pathomentor.predict
-│   └── compare.py          #   python -m pathomentor.compare
-├── teacher/
-│   ├── make_patches.py     # BCSS ROIs -> tiles on the official split
-│   └── build_teacher_cache.py  # UNI2-h -> 32x32x5 soft class-maps
-├── configs/                # YAML for the four paper configurations
-├── scripts/                # run every seed and arm for one FOV
-├── tests/smoke_test.py     # end-to-end synthetic test
-└── docs/                   # figures, results tables, Kaggle notes
+
+### UNI2-h references
+
+```bash
+python references/uni2h_reference.py --mode lora --data-root data/bcss_448 --fov 448 --seed 0
 ```
+
+A single-GPU re-implementation of the reference design; it does not reproduce the paper's numbers exactly.
+
+### Outputs
+
+Each run writes to `runs/<student>_<arm>_fov<fov>_seed<seed>/`: weights, `*_results.json`, `*_per_patient.csv`,
+`*_history.csv`/`.png` and `config.json`. With EMA on (default for every model except DeepLabV3+) it also writes
+`*_ema.weights.h5` and `*_per_patient_ema.csv`.
+
+## Evaluation, prediction, statistics
+
+```bash
+W=runs/deeplabv3plus_mentor_fov448_seed0/deeplabv3plus_mentor_fov448_seed0.weights.h5
+python -m pathomentor.evaluate --weights $W --test-dir data/bcss_448/test --boundary-k 0 4 8 16
+python -m pathomentor.predict  --weights $W --images my_tiles/ --out-dir predictions --overlay
+python -m pathomentor.compare  --runs runs --out-dir compare
+```
+
+`compare` groups runs by student, averages over seeds, pairs the arms per patient and reports Wilcoxon,
+bootstrap CIs, effect sizes and per-class differences. By default it uses EMA results for ViT-S and raw results
+for CNNs, as the paper does (`--weights-kind raw|ema` to change).
+
+Run `python -m pathomentor.train --help` for every option. Tests on synthetic data, no downloads:
+`python tests/smoke_test.py` and `python tests/models_smoke.py`. See also [running on Kaggle](docs/kaggle.md).
+
+## Limitations
+
+- **No external cohort.** All evaluation is on BCSS (TCGA). The split tests unseen institutions within TCGA only.
+- Some public starting weights (DistillPath) were pretrained on TCGA slides, which may favour them.
+- ViT-S students lose 0.5 to 1.2 points at 256 px.
+- Validation is 18 patients from one institution, and inflammatory infiltrate is hard to annotate consistently.
+- Confidence intervals that resample patients only do not include seed or training variability.
+- 7.2% of tissue labels fall outside the four classes and are ignored.
 
 ## Citation
 
-The paper is under review; the BibTeX entry will be added here on publication. If you use this code, please
-also cite the BCSS dataset and UNI2-h:
-
-```bibtex
-@article{amgad2019bcss,
-  title   = {Structured crowdsourcing enables convolutional segmentation of histology images},
-  author  = {Amgad, Mohamed and Elfandy, Habiba and Hussein, Hagar and Atteya, Lamees A. and others},
-  journal = {Bioinformatics},
-  volume  = {35}, number = {18}, pages = {3461--3467}, year = {2019},
-  doi     = {10.1093/bioinformatics/btz083}
-}
-@article{chen2024uni,
-  title   = {Towards a general-purpose foundation model for computational pathology},
-  author  = {Chen, Richard J. and Ding, Tong and Lu, Ming Y. and Williamson, Drew F. K. and others},
-  journal = {Nature Medicine}, volume = {30}, pages = {850--862}, year = {2024},
-  doi     = {10.1038/s41591-024-02857-3}
-}
-```
+The paper is not published yet; a BibTeX entry will be added. Please also cite
+[BCSS](https://doi.org/10.1093/bioinformatics/btz083) and [UNI](https://doi.org/10.1038/s41591-024-02857-3).
 
 ## Licence
 
-Code: [MIT](LICENSE). The BCSS dataset is released by its authors under CC0 1.0. UNI2-h is distributed by
-MahmoodLab under its own licence and access terms, which apply to the teacher-cache step.
-
-## Acknowledgements
-
-We thank the BCSS authors for releasing the dataset and the MahmoodLab for UNI2-h.
+Code: [MIT](LICENSE). BCSS is released by its authors under CC0 1.0; the images shown here come from it.
+UNI2-h (CC-BY-NC-ND 4.0, with additional access terms) and DistillPath (CC-BY-NC) keep their own licences,
+which are non-commercial and can also apply to models derived from them. Check them before using the
+teacher cache or trained students.
